@@ -173,30 +173,6 @@ def set_learning_rates(GVM: GlobalVarsManager, model: VisionTransformer, base_lr
             param_lr_groups[_group_idx]['params'].append(p)
             lr_param_dict[param_lr_groups[_group_idx]['lr']].append(name)
     return param_lr_groups
-
-# thêm class RS_loss của risat
-class RS_Loss(nn.Module):
-    def __init__(self, lamda=1.5, margin=0.4):
-        super(RS_Loss, self).__init__()
-        self.lamda = lamda
-        self.margin = margin
-    def forward(self, features, labels):
-        device = features.device
-        features = F.normalize(features, p=2, dim=1)
-        labels = labels[:, None]
-        mask = torch.eq(labels, labels.t()).float().to(device)
-        eye = torch.eye(mask.size(0), device=device)
-        mask_pos = mask - eye
-        mask_neg = 1.0 - mask
-        dot_prod = torch.matmul(features, features.t())
-
-        pos_loss = F.relu(1.0 - dot_prod) * mask_pos
-        neg_loss = F.relu(dot_prod - self.margin) * mask_neg
-        loss = pos_loss.sum() / (mask_pos.sum() + 1e-6) + \
-               self.lamda * neg_loss.sum() / (mask_neg.sum() + 1e-6)
-
-        return loss
-# thêm class 
 class BaseAttention(nn.Module):
 
     def __init__(GVM):
@@ -206,7 +182,6 @@ class BaseAttention(nn.Module):
         encoded_x = GVM.encoder(x)
         reconstructed_x = GVM.decoder(encoded_x)
         return reconstructed_x + x
-#thêm class
 class AutoencoderSigmoid(BaseAttention):
     def __init__(GVM, input_dims=768, code_dims=384):
         super(AutoencoderSigmoid, GVM).__init__()
@@ -220,10 +195,7 @@ class AutoencoderSigmoid(BaseAttention):
             nn.GELU(),
             nn.Linear(64, input_dims),
             nn.Sigmoid())
-# thêm phương thức inc_loss từ risat ( đã điều chỉnh cho khớp với splitlora , chỉ thay tên biến chứ không sửa phần logic)
-# phương thức này dành cho các task > 0 
 def _inc_loss(GVM, features, features_old):
-    # Prototype và mạng cũ là các mốc cố định trong bước học.
     with torch.no_grad():
         protos = torch.as_tensor(GVM._class_means,dtype=torch.float32,device=features.device,)
         protos = F.normalize(protos, dim=1)
@@ -232,7 +204,6 @@ def _inc_loss(GVM, features, features_old):
     new_norm = F.normalize(features.float(), dim=1)
     similarity_new = new_norm @ protos.T
     return GVM.args.lambda_rel * F.mse_loss(similarity_new, similarity_old)
-# tính vecto ( phương thúc từ risat)
 @torch.no_grad()
 def _extract_vectors(model, loader):
     was_training = model.training
@@ -251,7 +222,6 @@ def _extract_vectors(model, loader):
         np.concatenate(vectors, axis=0),
         np.concatenate(targets, axis=0),
     )
-# hàm tính prototype từ risat do splitlora do sửa dụng prototype để tính toán , đã sửa biến cho phù hợp 
 def _compute_class_mean(GVM, model, task_classes):
     dataset = define_dataset(GVM, task_classes,training=True,use_eval_transform=True,transform_type=GVM.args.transform_type,target_map_to_local=False,expand_times=1,)
     loader = DataLoader(dataset,batch_size=GVM.args.batch_size,shuffle=False,num_workers=GVM.args.workers,)
@@ -261,26 +231,21 @@ def _compute_class_mean(GVM, model, task_classes):
     old_count = 0 if old_means is None else old_means.shape[0]
     total_count = int(targets.max()) + 1
     means = np.zeros((max(old_count, total_count), vectors.shape[1]),dtype=np.float32,)
-
     if old_means is not None:
         means[:old_count] = old_means
-
     for class_id in np.unique(targets):
         means[class_id] = vectors[targets == class_id].mean(axis=0)
-
     GVM._class_means = means
 def train_one_epoch(GVM: GlobalVarsManager, curr_epoch: int, dataloader: DataLoader, model: VisionTransformer, criterion: nn.CrossEntropyLoss, optimizer: torch.optim.Optimizer,taskid: int) -> str:
     args = GVM.args
     temperature: float = args.temperature
     use_amp: bool = args.use_amp
     assert temperature > 0.
-   
     _use_cutmixup = args.prob_cutmixup > 0
     rs_loss_fn = RS_Loss(lamda=1.5, margin=0.4) if taskid == 0 else None;
     set_model_mode(GVM, model, training=True,training_string=GVM.cache_dict["training_string"],taskid=taskid,)
     if _use_cutmixup:
         cutmixup_fn = Mixup(mixup_alpha=1., cutmix_alpha=1., prob=args.prob_cutmixup, switch_prob=0.5, mode='batch', num_classes=len(GVM.cl_mngr.current_task_classes))
-
     amp_scalar = GradScaler(enabled=use_amp)
     scalar_meter = misc.ScalarMeter(loss="samp_avg:.4f", batch_time="step_sum:.3f", acc_top1="samp_avg:>6.2%")
     _btimer = ttime()
@@ -307,12 +272,8 @@ def train_one_epoch(GVM: GlobalVarsManager, curr_epoch: int, dataloader: DataLoa
 
         ce_loss = criterion(logits / temperature, mix_lbl)
         if taskid == 0:
-              lambda_rs = 0.5 * min(1.0, (curr_epoch - 1) / 10) #tính lambda
-              rs_loss = rs_loss_fn(features.float(), target) # tính rs loss
-              loss = ce_loss + rs_loss  # tính loss
+              loss = ce_loss 
         else:
-            # lấy inc loss để tính thêm ( ce_loss là loss gốc của splitlora ở đây t muốn thêm 1 hàm tính loss của risat vào nữa để cải tiến nếu bây giờ thay ce loss đi thì phải thay hàm 
-            # tính toán của nó . Có thể thử thay thế ce_loss)  cái phạt khoảng cách quan hệ của là lấy từ concm
             loss_inc = _inc_loss(GVM, features, features_old)
             loss = ce_loss + loss_inc
 
